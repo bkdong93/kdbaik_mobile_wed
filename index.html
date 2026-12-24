@@ -570,6 +570,7 @@
       border-radius: 24px;
     }
     .solid-btn { background: #b08978; color: #fff; }
+    .solid-btn:disabled { opacity: .65; }
     .ghost-btn { border: 1px solid #ddd; color: #666; background: #fff; }
     .snap { padding-bottom: 36px; }
     .snap ol { margin: 18px 0 0; padding-left: 1.2em; color: #666; }
@@ -996,6 +997,7 @@
         <li>감성 한 스푼, 예술이란 이런 것이다 한 컷!</li>
       </ol>
       <button class="solid-btn" type="button" id="snapBtn">사진 및 영상 업로드 (2월 20일 OPEN)</button>
+      <input id="snapInput" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,video/mp4,video/quicktime,video/webm" multiple hidden>
     </section>
 
     <div class="card" id="kakao">
@@ -1726,13 +1728,107 @@
       showToast("참석 내용이 복사되었습니다. 신랑·신부에게 전달해 주세요.");
     });
 
-    document.getElementById("snapBtn").addEventListener("click", () => {
-      const openAt = new Date("2027-02-20T00:00:00+09:00");
-      if (new Date() < openAt) {
+    const SNAP_OPEN_AT = new Date("2027-02-20T00:00:00+09:00");
+    const SNAP_MAX_BYTES = 20 * 1024 * 1024;
+    const snapBtn = document.getElementById("snapBtn");
+    const snapInput = document.getElementById("snapInput");
+
+    function snapOpen() {
+      return new Date() >= SNAP_OPEN_AT;
+    }
+    function readBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+        reader.onerror = () => reject(new Error("read"));
+        reader.readAsDataURL(file);
+      });
+    }
+    function compressPhoto(file) {
+      return new Promise((resolve, reject) => {
+        const image = new Image();
+        const url = URL.createObjectURL(file);
+        image.onload = () => {
+          const scale = Math.min(1, 2000 / Math.max(image.width, image.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(image.width * scale));
+          canvas.height = Math.max(1, Math.round(image.height * scale));
+          canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(url);
+          canvas.toBlob((blob) => {
+            if (!blob) {
+              reject(new Error("compress"));
+              return;
+            }
+            const name = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+            resolve(new File([blob], name, { type: "image/jpeg" }));
+          }, "image/jpeg", 0.82);
+        };
+        image.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error("image"));
+        };
+        image.src = url;
+      });
+    }
+    function snapMime(file) {
+      const type = String(file.type || "").toLowerCase();
+      if (type) return type;
+      const name = String(file.name || "").toLowerCase();
+      if (/\.jpe?g$/.test(name)) return "image/jpeg";
+      if (/\.png$/.test(name)) return "image/png";
+      if (/\.webp$/.test(name)) return "image/webp";
+      if (/\.heic$/.test(name)) return "image/heic";
+      if (/\.heif$/.test(name)) return "image/heif";
+      if (/\.mp4$/.test(name)) return "video/mp4";
+      if (/\.mov$/.test(name)) return "video/quicktime";
+      if (/\.webm$/.test(name)) return "video/webm";
+      return "";
+    }
+    async function prepareSnap(file) {
+      const type = snapMime(file);
+      const photo = type === "image/jpeg" || type === "image/png" || type === "image/webp";
+      let prepared = file;
+      if (photo) {
+        try {
+          prepared = await compressPhoto(file);
+        } catch (error) {
+          prepared = file;
+        }
+      }
+      if (prepared.size > SNAP_MAX_BYTES) throw new Error("size");
+      return {
+        name: prepared.name,
+        mime: snapMime(prepared) || type,
+        data: await readBase64(prepared)
+      };
+    }
+    snapBtn.addEventListener("click", () => {
+      if (!snapOpen()) {
         showToast("2027년 2월 20일부터 업로드할 수 있습니다.");
         return;
       }
-      showToast("예식 당일, 촬영한 사진을 신랑·신부에게 공유해 주세요.");
+      snapInput.click();
+    });
+    snapInput.addEventListener("change", async () => {
+      const files = [...snapInput.files];
+      snapInput.value = "";
+      if (!files.length || !snapOpen()) return;
+      snapBtn.disabled = true;
+      let saved = 0;
+      for (let i = 0; i < files.length; i += 1) {
+        showToast((i + 1) + "/" + files.length + " 올리는 중");
+        try {
+          const payload = await prepareSnap(files[i]);
+          const result = await guestbook({ action: "upload", name: payload.name, mime: payload.mime, data: payload.data });
+          if (!result.ok) throw new Error(result.error || "upload");
+          saved += 1;
+        } catch (error) {
+          showToast(files[i].name + " 은 올리지 못했습니다.");
+        }
+      }
+      snapBtn.disabled = false;
+      if (saved) showToast(saved + "개 저장되었습니다.");
     });
 
     document.getElementById("toTop").addEventListener("click", () => {

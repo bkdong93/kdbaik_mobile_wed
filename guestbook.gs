@@ -1,11 +1,15 @@
-// 방명록 저장소. 배포: 웹 앱, 실행: 나, 액세스: 모든 사용자.
-// 먼저 setupGuestbook 를 한 번 실행해 시트를 만든 뒤 배포합니다.
+// 방명록과 게스트스냅 저장소. 배포: 웹 앱, 실행: 나, 액세스: 모든 사용자.
+// 먼저 setupGuestbook 와 setupSnapFolder 를 한 번씩 실행한 뒤 배포합니다.
+// 게스트스냅 파일은 비공개 Drive 폴더에 저장됩니다.
 
 var PRIVATE_NAME = "모바일청첩장 방명록";
 var PUBLIC_NAME = "모바일청첩장 방명록 공개";
 var PRIVATE_HEADERS = ["id", "name", "date", "message", "passwordHash"];
 var PUBLIC_HEADERS = ["id", "name", "date", "message"];
 var MAX_NOTES = 500;
+var SNAP_FOLDER_NAME = "모바일청첩장 게스트스냅";
+var SNAP_MAX_BYTES = 20 * 1024 * 1024;
+var SNAP_OPEN_AT = new Date("2027-02-20T00:00:00+09:00");
 
 function json_(data) {
   return ContentService
@@ -69,6 +73,66 @@ function setupGuestbook() {
   }
   Logger.log(props_().getProperty("PUBLIC_SHEET_ID"));
   return sheet.getParent().getId();
+}
+
+function snapFolder_() {
+  var id = props_().getProperty("SNAP_FOLDER_ID");
+  if (id) {
+    try {
+      return DriveApp.getFolderById(id);
+    } catch (err) {}
+  }
+  var folder = DriveApp.createFolder(SNAP_FOLDER_NAME);
+  props_().setProperty("SNAP_FOLDER_ID", folder.getId());
+  return folder;
+}
+
+function setupSnapFolder() {
+  var folder = snapFolder_();
+  Logger.log(folder.getId());
+  return folder.getId();
+}
+
+function snapMimeOk_(mime) {
+  return /^image\/(jpeg|png|webp|heic|heif)$/.test(mime) || /^video\/(mp4|quicktime|webm)$/.test(mime);
+}
+
+function snapMimeFromName_(name, mime) {
+  var type = String(mime || "").toLowerCase();
+  if (snapMimeOk_(type)) return type;
+  var lower = String(name || "").toLowerCase();
+  if (/\.jpe?g$/.test(lower)) return "image/jpeg";
+  if (/\.png$/.test(lower)) return "image/png";
+  if (/\.webp$/.test(lower)) return "image/webp";
+  if (/\.heic$/.test(lower)) return "image/heic";
+  if (/\.heif$/.test(lower)) return "image/heif";
+  if (/\.mp4$/.test(lower)) return "video/mp4";
+  if (/\.mov$/.test(lower)) return "video/quicktime";
+  if (/\.webm$/.test(lower)) return "video/webm";
+  return type;
+}
+
+function snapSafeName_(name) {
+  var text = String(name || "guest").replace(/[\\\/:*?"<>|]/g, "_").trim();
+  return text.slice(0, 80) || "guest";
+}
+
+function uploadSnap_(data) {
+  if (new Date() < SNAP_OPEN_AT) return { ok: false, error: "closed" };
+  var mime = snapMimeFromName_(data.name, data.mime);
+  var encoded = String(data.data || "");
+  if (!snapMimeOk_(mime) || !encoded) return { ok: false, error: "type" };
+  var bytes;
+  try {
+    bytes = Utilities.base64Decode(encoded);
+  } catch (err) {
+    return { ok: false, error: "type" };
+  }
+  if (!bytes.length || bytes.length > SNAP_MAX_BYTES) return { ok: false, error: "size" };
+  var stamp = Utilities.formatDate(new Date(), "Asia/Seoul", "yyyyMMdd-HHmmss");
+  var blob = Utilities.newBlob(bytes, mime, stamp + "-" + snapSafeName_(data.name));
+  snapFolder_().createFile(blob);
+  return { ok: true };
 }
 
 function clip_(value, max) {
@@ -139,6 +203,14 @@ function remove_(data) {
 }
 
 function handle_(data) {
+  var action = data.action || "list";
+  if (action === "upload") {
+    try {
+      return json_(uploadSnap_(data));
+    } catch (err) {
+      return json_({ ok: false, error: "server" });
+    }
+  }
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(15000);
@@ -147,7 +219,6 @@ function handle_(data) {
   }
   try {
     if (!props_().getProperty("SALT")) props_().setProperty("SALT", Utilities.getUuid());
-    var action = data.action || "list";
     if (action === "info") {
       publicSheet_();
       return json_({ ok: true, sheetId: props_().getProperty("PUBLIC_SHEET_ID") });
